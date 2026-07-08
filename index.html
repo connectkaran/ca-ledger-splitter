@@ -541,7 +541,7 @@
         <div>
           <p class="eyebrow">Module 1 - PDF Splitter</p>
           <h1>Ledger confirmation splitter</h1>
-          <p>Select a combined ledger PDF. The app detects each ledger by finding the party name after "To :" and before "From :", then downloads a ZIP with one PDF per party.</p>
+          <p>Select a combined ledger PDF. The app detects each ledger by finding the party name after "To :" or "Ledger:", then downloads a ZIP with one PDF per party.</p>
         </div>
         <span class="version-pill">GitHub Pages ready</span>
       </div>
@@ -585,13 +585,13 @@
       <div class="settings">
         <label class="field">
           <span>Party starts after</span>
-          <input id="startMarker" value="To :" autocomplete="off">
-          <small>Common ledger format uses "To :" before the party name.</small>
+          <input id="startMarker" value="Auto" autocomplete="off">
+          <small>Use Auto for Tally formats. It detects "To :" and "Ledger:" automatically.</small>
         </label>
         <label class="field">
           <span>Party ends before</span>
-          <input id="endMarker" value="From :" autocomplete="off">
-          <small>The text between these markers becomes the output filename.</small>
+          <input id="endMarker" value="Auto" autocomplete="off">
+          <small>Use Auto to accept "From:", "From :" and date/page/table headings.</small>
         </label>
         <label class="field">
           <span>Missing marker handling</span>
@@ -667,20 +667,76 @@
       return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     }
 
-    function detectPartyName(text) {
-      const start = startMarker.value.trim() || 'To :';
-      const end = endMarker.value.trim() || 'From :';
-      const pattern = new RegExp(escapeRegExp(start) + '\\s*([\\s\\S]{2,180}?)\\s*' + escapeRegExp(end), 'i');
-      const match = text.match(pattern);
-      if (!match) return '';
+    function markerPattern(value, fallback) {
+      const marker = String(value || '').trim();
+      if (!marker || /^auto$/i.test(marker)) return fallback;
+      const escaped = escapeRegExp(marker).replace(/\\s+/g, '\\s+').replace(/\\:/g, '\\s*:\\s*');
+      return escaped;
+    }
 
-      let name = cleanText(match[1])
-        .replace(/\b(Ledger|Account|Confirmation)\b.*$/i, '')
+    function tidyPartyName(value) {
+      let name = cleanText(value)
+        .replace(/\b(Ledger|Account|Confirmation|Page)\b.*$/i, '')
+        .replace(/\b\d{1,2}-[A-Za-z]{3}-\d{2,4}\b.*$/i, '')
         .replace(/\s{2,}/g, ' ')
         .trim();
 
       if (uppercaseNames.checked) name = name.toUpperCase();
       return name;
+    }
+
+    function textItemsToLines(items) {
+      const rows = [];
+      items.forEach(item => {
+        const text = cleanText(item.str);
+        if (!text) return;
+        const transform = item.transform || [];
+        const x = Number(transform[4] || 0);
+        const y = Number(transform[5] || 0);
+        let row = rows.find(existing => Math.abs(existing.y - y) < 3);
+        if (!row) {
+          row = { y, parts: [] };
+          rows.push(row);
+        }
+        row.parts.push({ x, text });
+      });
+
+      return rows
+        .sort((a, b) => b.y - a.y)
+        .map(row => row.parts.sort((a, b) => a.x - b.x).map(part => part.text).join(' '))
+        .join('\n');
+    }
+
+    function detectPartyName(text) {
+      const source = String(text || '').replace(/\r/g, '\n');
+      const autoStart = !startMarker.value.trim() || /^auto$/i.test(startMarker.value.trim());
+      const autoEnd = !endMarker.value.trim() || /^auto$/i.test(endMarker.value.trim());
+
+      if (autoStart) {
+        const toMatch = source.match(/(?:^|\n)\s*To\s*:\s*([\s\S]{2,220}?)(?:\s+From\s*:|\n)/i);
+        if (toMatch) return tidyPartyName(toMatch[1]);
+
+        const ledgerLineMatch = source.match(/(?:^|\n)\s*Ledger\s*:\s*([^\n]{2,160})/i);
+        if (ledgerLineMatch) return tidyPartyName(ledgerLineMatch[1]);
+      }
+
+      const start = markerPattern(startMarker.value, '(?:To\\s*:\\s*|Ledger\\s*:\\s*)');
+      const end = markerPattern(
+        endMarker.value,
+        '(?:\\s+From\\s*:\\s*|\\s+1-[A-Za-z]{3}-\\d{2,4}\\b|\\s+Page\\s+\\d+\\b|\\s+Date\\s+Particulars\\b)'
+      );
+
+      const markerMatch = source.match(new RegExp(start + '([\\s\\S]{2,220}?)' + end, 'i'));
+      if (markerMatch) return tidyPartyName(markerMatch[1]);
+
+      if (autoEnd) {
+        const lineMatch = source.match(/(?:^|\n)\s*(?:To|Ledger)\s*:\s*([^\n]{2,160})/i);
+        if (!lineMatch) return '';
+        const rawLine = lineMatch[1].split(/\s+From\s*:/i)[0];
+        return tidyPartyName(rawLine);
+      }
+
+      return '';
     }
 
     function safeFileName(name, fallback, existing) {
@@ -705,7 +761,7 @@
         setProgress((pageNumber / pdf.numPages) * 45, 'Reading page ' + pageNumber + ' of ' + pdf.numPages);
         const page = await pdf.getPage(pageNumber);
         const content = await page.getTextContent();
-        const text = content.items.map(item => item.str).join(' ');
+        const text = textItemsToLines(content.items);
         pages.push({ pageNumber, text, party: detectPartyName(text) });
       }
 
