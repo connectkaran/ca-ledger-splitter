@@ -713,26 +713,26 @@
       const autoEnd = !endMarker.value.trim() || /^auto$/i.test(endMarker.value.trim());
 
       if (autoStart) {
-        const toMatch = source.match(/(?:^|\n)\s*To\s*:\s*([\s\S]{2,220}?)(?:\s+From\s*:|\n)/i);
-        if (toMatch) return tidyPartyName(toMatch[1]);
-
-        const ledgerLineMatch = source.match(/(?:^|\n)\s*Ledger\s*:\s*([^\n]{2,160})/i);
+        const ledgerLineMatch = source.match(/(?:^|\n)\s*Ledger\s*:?\s*([^\n]{2,160})/i);
         if (ledgerLineMatch) return tidyPartyName(ledgerLineMatch[1]);
+
+        const toMatch = source.match(/(?:^|\n)\s*To\s*:?\s*([\s\S]{2,220}?)(?:\s+From\s*:?\s*|\n)/i);
+        if (toMatch) return tidyPartyName(toMatch[1]);
       }
 
-      const start = markerPattern(startMarker.value, '(?:To\\s*:\\s*|Ledger\\s*:\\s*)');
+      const start = markerPattern(startMarker.value, '(?:To\\s*:?\\s*|Ledger\\s*:?\\s*)');
       const end = markerPattern(
         endMarker.value,
-        '(?:\\s+From\\s*:\\s*|\\s+1-[A-Za-z]{3}-\\d{2,4}\\b|\\s+Page\\s+\\d+\\b|\\s+Date\\s+Particulars\\b)'
+        '(?:\\s+From\\s*:?\\s*|\\s+1-[A-Za-z]{3}-\\d{2,4}\\b|\\s+Page\\s+\\d+\\b|\\s+Date\\s+Particulars\\b)'
       );
 
       const markerMatch = source.match(new RegExp(start + '([\\s\\S]{2,220}?)' + end, 'i'));
       if (markerMatch) return tidyPartyName(markerMatch[1]);
 
       if (autoEnd) {
-        const lineMatch = source.match(/(?:^|\n)\s*(?:To|Ledger)\s*:\s*([^\n]{2,160})/i);
+        const lineMatch = source.match(/(?:^|\n)\s*(?:To|Ledger)\s*:?\s*([^\n]{2,160})/i);
         if (!lineMatch) return '';
-        const rawLine = lineMatch[1].split(/\s+From\s*:/i)[0];
+        const rawLine = lineMatch[1].split(/\s+From\s*:?/i)[0];
         return tidyPartyName(rawLine);
       }
 
