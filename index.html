@@ -541,20 +541,22 @@
         <div>
           <p class="eyebrow">Module 1 - PDF Splitter</p>
           <h1>Ledger confirmation splitter</h1>
-          <p>Select a combined ledger PDF. The app detects each ledger by finding the party name after "To :" or "Ledger:", then downloads a ZIP with one PDF per party.</p>
+          <p>Select PDFs for ledger splitting, merging or basic compression. Ledger splitting detects names after "To" or "Ledger"; merge and compress run fully in your browser.</p>
         </div>
         <span class="version-pill">GitHub Pages ready</span>
       </div>
 
       <label class="drop-zone" id="dropZone" for="pdfInput">
-        <input class="file-input" id="pdfInput" type="file" accept="application/pdf,.pdf">
+        <input class="file-input" id="pdfInput" type="file" accept="application/pdf,.pdf" multiple>
         <span class="upload-icon">PDF</span>
-        <strong>Drop ledger PDF here</strong>
-        <span>or click to choose a file from your computer</span>
+        <strong>Drop PDF file(s) here</strong>
+        <span>or click to choose one or more files from your computer</span>
       </label>
 
       <div class="button-row">
         <button class="button primary" id="splitButton" type="button" disabled>Split ledgers</button>
+        <button class="button secondary" id="mergeButton" type="button" disabled>Merge PDFs</button>
+        <button class="button secondary" id="compressButton" type="button" disabled>Compress PDF</button>
         <button class="button secondary" id="resetButton" type="button">Reset</button>
         <span class="file-name" id="fileName">No PDF selected</span>
       </div>
@@ -609,7 +611,7 @@
         </label>
         <div class="privacy-note">
           <strong>No upload happens</strong>
-          PDF text extraction, splitting and ZIP creation happen locally in your browser using PDF.js, PDF-Lib and JSZip. The output is always downloaded as one ZIP file because GitHub Pages cannot save directly into a folder.
+          PDF text extraction, splitting, merging, compression and ZIP creation happen locally in your browser using PDF.js, PDF-Lib and JSZip. No file is uploaded to a server.
         </div>
       </div>
     </aside>
@@ -622,6 +624,8 @@
     const pdfInput = document.getElementById('pdfInput');
     const dropZone = document.getElementById('dropZone');
     const splitButton = document.getElementById('splitButton');
+    const mergeButton = document.getElementById('mergeButton');
+    const compressButton = document.getElementById('compressButton');
     const resetButton = document.getElementById('resetButton');
     const fileName = document.getElementById('fileName');
     const progressWrap = document.getElementById('progressWrap');
@@ -638,6 +642,7 @@
     const uppercaseNames = document.getElementById('uppercaseNames');
 
     let selectedFile = null;
+    let selectedFiles = [];
 
     if (window.pdfjsLib) {
       pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
@@ -825,6 +830,20 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
+    function basePdfName(file, fallback) {
+      return (file && file.name ? file.name.replace(/\.pdf$/i, '') : fallback).trim() || fallback;
+    }
+
+    function formatBytes(bytes) {
+      if (!Number.isFinite(bytes)) return '0 KB';
+      if (bytes < 1024 * 1024) return Math.max(1, Math.round(bytes / 1024)) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    function isPdfFile(file) {
+      return !!file && (file.type === 'application/pdf' || /\.pdf$/i.test(file.name || ''));
+    }
+
     function renderResults(ledgers) {
       resultPanel.classList.add('active');
       resultCount.textContent = ledgers.length + (ledgers.length === 1 ? ' file' : ' files');
@@ -846,11 +865,29 @@
       }[char]));
     }
 
-    function selectFile(file) {
-      selectedFile = file && file.type === 'application/pdf' || file && /\.pdf$/i.test(file.name) ? file : null;
+    function updateActionButtons() {
       splitButton.disabled = !selectedFile;
-      fileName.textContent = selectedFile ? selectedFile.name : 'Please select a PDF file';
-      setMessage(selectedFile ? 'info' : 'warn', selectedFile ? 'PDF selected. Click "Split ledgers" to process it.' : 'The selected file is not a PDF.');
+      mergeButton.disabled = selectedFiles.length < 2;
+      compressButton.disabled = selectedFiles.length < 1;
+    }
+
+    function selectFiles(fileList) {
+      const files = Array.from(fileList || []).filter(isPdfFile);
+      selectedFiles = files;
+      selectedFile = files[0] || null;
+      updateActionButtons();
+
+      if (!files.length) {
+        fileName.textContent = 'Please select PDF file(s)';
+        setMessage('warn', 'No valid PDF file was selected.');
+      } else if (files.length === 1) {
+        fileName.textContent = files[0].name;
+        setMessage('info', 'PDF selected. You can split ledgers or compress this PDF.');
+      } else {
+        fileName.textContent = files.length + ' PDFs selected';
+        setMessage('info', files.length + ' PDFs selected. You can merge them in the selected order or compress them.');
+      }
+
       resultPanel.classList.remove('active');
     }
 
@@ -891,19 +928,129 @@
         setProgress(0, 'Failed');
       } finally {
         splitButton.disabled = !selectedFile;
+        updateActionButtons();
+      }
+    }
+
+    async function mergeSelectedPdfs() {
+      if (selectedFiles.length < 2) return;
+      if (!window.PDFLib) {
+        setMessage('error', 'PDF-Lib could not be loaded. Check your internet connection and reload this page.');
+        return;
+      }
+
+      splitButton.disabled = true;
+      mergeButton.disabled = true;
+      compressButton.disabled = true;
+      resultPanel.classList.remove('active');
+      setMessage('info', 'Merging PDFs. Keep this tab open until the merged file downloads.');
+      setProgress(1, 'Preparing merge');
+
+      try {
+        const mergedPdf = await PDFLib.PDFDocument.create();
+        for (let index = 0; index < selectedFiles.length; index += 1) {
+          const file = selectedFiles[index];
+          setProgress(((index + 1) / selectedFiles.length) * 85, 'Adding ' + file.name);
+          const sourcePdf = await PDFLib.PDFDocument.load(await file.arrayBuffer());
+          const pageIndexes = sourcePdf.getPageIndices();
+          const copiedPages = await mergedPdf.copyPages(sourcePdf, pageIndexes);
+          copiedPages.forEach(page => mergedPdf.addPage(page));
+        }
+
+        setProgress(94, 'Creating merged PDF');
+        const bytes = await mergedPdf.save({ useObjectStreams: true });
+        downloadBlob(new Blob([bytes], { type: 'application/pdf' }), 'Merged PDFs.pdf');
+        setProgress(100, 'Complete');
+        setMessage('info', 'Merged ' + selectedFiles.length + ' PDFs into one file.');
+      } catch (error) {
+        console.error(error);
+        setProgress(0, 'Failed');
+        setMessage('error', 'Could not merge these PDFs. If any PDF is password protected, unlock it first.');
+      } finally {
+        updateActionButtons();
+      }
+    }
+
+    async function compressOnePdf(file) {
+      const sourcePdf = await PDFLib.PDFDocument.load(await file.arrayBuffer(), { updateMetadata: false });
+      sourcePdf.setProducer('CA Ledger Splitter');
+      sourcePdf.setCreator('CA Ledger Splitter');
+      const bytes = await sourcePdf.save({
+        useObjectStreams: true,
+        addDefaultPage: false,
+        objectsPerTick: 80
+      });
+      return new Blob([bytes], { type: 'application/pdf' });
+    }
+
+    async function compressSelectedPdfs() {
+      if (!selectedFiles.length) return;
+      if (!window.PDFLib || !window.JSZip) {
+        setMessage('error', 'Required PDF libraries could not be loaded. Check your internet connection and reload this page.');
+        return;
+      }
+
+      splitButton.disabled = true;
+      mergeButton.disabled = true;
+      compressButton.disabled = true;
+      resultPanel.classList.remove('active');
+      setMessage('info', 'Compressing PDF file' + (selectedFiles.length === 1 ? '' : 's') + '. Keep this tab open until the download starts.');
+      setProgress(1, 'Preparing compression');
+
+      try {
+        let originalTotal = 0;
+        let compressedTotal = 0;
+
+        if (selectedFiles.length === 1) {
+          const file = selectedFiles[0];
+          originalTotal = file.size;
+          setProgress(45, 'Compressing ' + file.name);
+          const blob = await compressOnePdf(file);
+          compressedTotal = blob.size;
+          downloadBlob(blob, basePdfName(file, 'Compressed PDF') + ' - compressed.pdf');
+        } else {
+          const zip = new JSZip();
+          for (let index = 0; index < selectedFiles.length; index += 1) {
+            const file = selectedFiles[index];
+            originalTotal += file.size;
+            setProgress(((index + 1) / selectedFiles.length) * 85, 'Compressing ' + file.name);
+            const blob = await compressOnePdf(file);
+            compressedTotal += blob.size;
+            zip.file(basePdfName(file, 'PDF ' + (index + 1)) + ' - compressed.pdf', blob);
+          }
+          setProgress(94, 'Packing compressed PDFs');
+          const zipBlob = await zip.generateAsync({ type: 'blob' });
+          downloadBlob(zipBlob, 'Compressed PDFs.zip');
+        }
+
+        const difference = originalTotal - compressedTotal;
+        const savedText = difference > 0
+          ? ' Saved about ' + formatBytes(difference) + '.'
+          : ' This PDF may already be compressed, so size reduction may be small.';
+        setProgress(100, 'Complete');
+        setMessage('info', 'Compression complete. Original: ' + formatBytes(originalTotal) + '. Output: ' + formatBytes(compressedTotal) + '.' + savedText);
+      } catch (error) {
+        console.error(error);
+        setProgress(0, 'Failed');
+        setMessage('error', 'Could not compress this PDF. If it is password protected, unlock it first. Image-heavy scanned PDFs may not compress much in the browser.');
+      } finally {
+        updateActionButtons();
       }
     }
 
     pdfInput.addEventListener('change', event => {
-      selectFile(event.target.files[0]);
+      selectFiles(event.target.files);
     });
 
     splitButton.addEventListener('click', splitSelectedPdf);
+    mergeButton.addEventListener('click', mergeSelectedPdfs);
+    compressButton.addEventListener('click', compressSelectedPdfs);
 
     resetButton.addEventListener('click', () => {
       selectedFile = null;
+      selectedFiles = [];
       pdfInput.value = '';
-      splitButton.disabled = true;
+      updateActionButtons();
       fileName.textContent = 'No PDF selected';
       progressWrap.classList.remove('active');
       resultPanel.classList.remove('active');
@@ -926,7 +1073,7 @@
     });
 
     dropZone.addEventListener('drop', event => {
-      selectFile(event.dataTransfer.files[0]);
+      selectFiles(event.dataTransfer.files);
     });
   </script>
 </body>
