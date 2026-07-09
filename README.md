@@ -15,7 +15,7 @@ Static GitHub Pages package for a browser-based CA PDF utility.
 - Splits a combined ledger PDF into party-wise PDFs.
 - Detects ledger names from Tally-style `To`, `From`, and `Ledger` headings.
 - Merges multiple selected PDFs into one file.
-- Compresses PDFs by rebuilding pages at reduced DPI and JPEG quality, with an automatic smallest-output fallback.
+- Compresses PDFs by rebuilding pages at reduced DPI and JPEG quality, with optional target size per PDF.
 - Downloads split/compressed multi-file output as ZIP files.
 
 The app is fully static. PDF processing happens locally in the browser using CDN-hosted PDF.js, PDF-Lib and JSZip.
