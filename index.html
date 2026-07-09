@@ -541,7 +541,7 @@
         <div>
           <p class="eyebrow">Module 1 - PDF Splitter</p>
           <h1>Ledger confirmation splitter</h1>
-          <p>Select PDFs for ledger splitting, merging or basic compression. Ledger splitting detects names after "To" or "Ledger"; merge and compress run fully in your browser.</p>
+          <p>Select PDFs for ledger splitting, merging or stronger size reduction. Ledger splitting detects names after "To" or "Ledger"; merge and compress run fully in your browser.</p>
         </div>
         <span class="version-pill">GitHub Pages ready</span>
       </div>
@@ -609,9 +609,18 @@
             <small>Useful when your practice keeps ledger files in capital letters.</small>
           </span>
         </label>
+        <label class="field">
+          <span>Compression strength</span>
+          <select id="compressionMode">
+            <option value="balanced">Balanced size and clarity</option>
+            <option value="small">Smaller file</option>
+            <option value="clear">Clearer pages</option>
+          </select>
+          <small>Compression rebuilds pages as JPEG images at reduced DPI, best for scanned PDFs.</small>
+        </label>
         <div class="privacy-note">
           <strong>No upload happens</strong>
-          PDF text extraction, splitting, merging, compression and ZIP creation happen locally in your browser using PDF.js, PDF-Lib and JSZip. No file is uploaded to a server.
+          PDF text extraction, splitting, merging, DPI-based compression and ZIP creation happen locally in your browser using PDF.js, PDF-Lib and JSZip. No file is uploaded to a server.
         </div>
       </div>
     </aside>
@@ -640,6 +649,7 @@
     const endMarker = document.getElementById('endMarker');
     const missingMode = document.getElementById('missingMode');
     const uppercaseNames = document.getElementById('uppercaseNames');
+    const compressionMode = document.getElementById('compressionMode');
 
     let selectedFile = null;
     let selectedFiles = [];
@@ -971,8 +981,27 @@
       }
     }
 
-    async function compressOnePdf(file) {
-      const sourcePdf = await PDFLib.PDFDocument.load(await file.arrayBuffer(), { updateMetadata: false });
+    function dataUrlToBytes(dataUrl) {
+      const base64 = dataUrl.split(',')[1] || '';
+      const binary = atob(base64);
+      const bytes = new Uint8Array(binary.length);
+      for (let index = 0; index < binary.length; index += 1) {
+        bytes[index] = binary.charCodeAt(index);
+      }
+      return bytes;
+    }
+
+    function getCompressionSettings(mode) {
+      const settings = {
+        clear: { dpi: 130, quality: 0.72 },
+        balanced: { dpi: 110, quality: 0.62 },
+        small: { dpi: 90, quality: 0.5 }
+      };
+      return settings[mode] || settings.balanced;
+    }
+
+    async function resavePdf(arrayBuffer) {
+      const sourcePdf = await PDFLib.PDFDocument.load(arrayBuffer.slice(0), { updateMetadata: false });
       sourcePdf.setProducer('CA Ledger Splitter');
       sourcePdf.setCreator('CA Ledger Splitter');
       const bytes = await sourcePdf.save({
@@ -983,9 +1012,64 @@
       return new Blob([bytes], { type: 'application/pdf' });
     }
 
+    async function rasterCompressPdf(arrayBuffer, settings, onPage) {
+      const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer.slice(0) });
+      const sourcePdf = await loadingTask.promise;
+      const outputPdf = await PDFLib.PDFDocument.create();
+      const scale = settings.dpi / 72;
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d', { alpha: false });
+
+      for (let pageNumber = 1; pageNumber <= sourcePdf.numPages; pageNumber += 1) {
+        if (onPage) onPage(pageNumber, sourcePdf.numPages);
+        const page = await sourcePdf.getPage(pageNumber);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const renderViewport = page.getViewport({ scale });
+        canvas.width = Math.max(1, Math.round(renderViewport.width));
+        canvas.height = Math.max(1, Math.round(renderViewport.height));
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({
+          canvasContext: context,
+          viewport: renderViewport,
+          background: 'white'
+        }).promise;
+        const jpgBytes = dataUrlToBytes(canvas.toDataURL('image/jpeg', settings.quality));
+        const jpgImage = await outputPdf.embedJpg(jpgBytes);
+        const outputPage = outputPdf.addPage([baseViewport.width, baseViewport.height]);
+        outputPage.drawImage(jpgImage, {
+          x: 0,
+          y: 0,
+          width: baseViewport.width,
+          height: baseViewport.height
+        });
+        page.cleanup();
+      }
+
+      canvas.width = 1;
+      canvas.height = 1;
+      const bytes = await outputPdf.save({
+        useObjectStreams: true,
+        addDefaultPage: false,
+        objectsPerTick: 30
+      });
+      return new Blob([bytes], { type: 'application/pdf' });
+    }
+
+    async function compressOnePdf(file, onPage) {
+      const arrayBuffer = await file.arrayBuffer();
+      const settings = getCompressionSettings(compressionMode.value);
+      const rasterBlob = await rasterCompressPdf(arrayBuffer, settings, onPage);
+      const resavedBlob = await resavePdf(arrayBuffer);
+      const originalBlob = new Blob([arrayBuffer], { type: 'application/pdf' });
+      return [originalBlob, resavedBlob, rasterBlob].reduce((smallest, blob) => (
+        blob.size < smallest.size ? blob : smallest
+      ));
+    }
+
     async function compressSelectedPdfs() {
       if (!selectedFiles.length) return;
-      if (!window.PDFLib || !window.JSZip) {
+      if (!window.pdfjsLib || !window.PDFLib || !window.JSZip) {
         setMessage('error', 'Required PDF libraries could not be loaded. Check your internet connection and reload this page.');
         return;
       }
@@ -1004,8 +1088,9 @@
         if (selectedFiles.length === 1) {
           const file = selectedFiles[0];
           originalTotal = file.size;
-          setProgress(45, 'Compressing ' + file.name);
-          const blob = await compressOnePdf(file);
+          const blob = await compressOnePdf(file, (pageNumber, pageCount) => {
+            setProgress(10 + (pageNumber / pageCount) * 75, 'Reducing page ' + pageNumber + ' of ' + pageCount);
+          });
           compressedTotal = blob.size;
           downloadBlob(blob, basePdfName(file, 'Compressed PDF') + ' - compressed.pdf');
         } else {
@@ -1013,8 +1098,11 @@
           for (let index = 0; index < selectedFiles.length; index += 1) {
             const file = selectedFiles[index];
             originalTotal += file.size;
-            setProgress(((index + 1) / selectedFiles.length) * 85, 'Compressing ' + file.name);
-            const blob = await compressOnePdf(file);
+            const fileStart = (index / selectedFiles.length) * 85;
+            const fileSpan = 85 / selectedFiles.length;
+            const blob = await compressOnePdf(file, (pageNumber, pageCount) => {
+              setProgress(fileStart + (pageNumber / pageCount) * fileSpan, 'Reducing ' + file.name + ' page ' + pageNumber + ' of ' + pageCount);
+            });
             compressedTotal += blob.size;
             zip.file(basePdfName(file, 'PDF ' + (index + 1)) + ' - compressed.pdf', blob);
           }
@@ -1026,13 +1114,13 @@
         const difference = originalTotal - compressedTotal;
         const savedText = difference > 0
           ? ' Saved about ' + formatBytes(difference) + '.'
-          : ' This PDF may already be compressed, so size reduction may be small.';
+          : ' This PDF may already be optimized, so the smaller safe output was used.';
         setProgress(100, 'Complete');
         setMessage('info', 'Compression complete. Original: ' + formatBytes(originalTotal) + '. Output: ' + formatBytes(compressedTotal) + '.' + savedText);
       } catch (error) {
         console.error(error);
         setProgress(0, 'Failed');
-        setMessage('error', 'Could not compress this PDF. If it is password protected, unlock it first. Image-heavy scanned PDFs may not compress much in the browser.');
+        setMessage('error', 'Could not compress this PDF. If it is password protected, unlock it first. For very large PDFs, try splitting it into smaller parts first.');
       } finally {
         updateActionButtons();
       }
